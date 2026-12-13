@@ -32,6 +32,8 @@ import com.smartisan.music.MainActivity
 import com.smartisan.music.data.library.LibraryExclusions
 import com.smartisan.music.data.library.LibraryExclusionsStore
 import com.smartisan.music.data.playback.PlaybackStatsRepository
+import com.smartisan.music.data.remote.SmartisanApi
+import com.smartisan.music.data.settings.DataSourceSettingsStore
 import com.smartisan.music.data.settings.PlaybackSettingsStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -42,11 +44,15 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+
+private const val OnlineQueueRestoreMaxSongs = 50
+private const val OnlineProgressCompletedGuardMs = 15_000L
 
 class PlaybackService : MediaLibraryService() {
 
@@ -59,6 +65,8 @@ class PlaybackService : MediaLibraryService() {
     private lateinit var playbackSettingsStore: PlaybackSettingsStore
     private lateinit var playbackStatsRepository: PlaybackStatsRepository
     private lateinit var playbackSessionStateStore: PlaybackSessionStateStore
+    private lateinit var songProgressStore: SongProgressStore
+    private lateinit var dataSourceSettingsStore: DataSourceSettingsStore
     private var playbackSessionStateCoordinator: PlaybackSessionStateCoordinator? = null
     private var playbackPlayCountTracker: PlaybackPlayCountTracker? = null
     private var playbackAudioFxController: PlaybackAudioFxController? = null
@@ -101,6 +109,8 @@ class PlaybackService : MediaLibraryService() {
         libraryExclusionsStore = LibraryExclusionsStore(this)
         playbackSettingsStore = PlaybackSettingsStore(this)
         playbackSessionStateStore = PlaybackSessionStateStore(this)
+        songProgressStore = SongProgressStore(this)
+        dataSourceSettingsStore = DataSourceSettingsStore(this)
         libraryExecutor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
         libraryRefreshExecutor = MoreExecutors.listeningDecorator(Executors.newSingleThreadExecutor())
 
@@ -160,6 +170,10 @@ class PlaybackService : MediaLibraryService() {
             scope = serviceScope,
             canLoadLibraryItems = { hasAudioPermission() },
             loadLibraryItemsByQueueKeys = { queueKeys -> getAudioItemsByQueueKeys(queueKeys) },
+            songProgressStore = songProgressStore,
+            onSongProgressReported = { songKey, songId, positionMs, durationMs ->
+                reportSongProgress(songKey, songId, positionMs, durationMs)
+            },
         ).also { coordinator ->
             coordinator.start()
         }
@@ -382,10 +396,56 @@ class PlaybackService : MediaLibraryService() {
         pendingPlaybackStartFuture = null
     }
 
+    /**
+     * 队列恢复：本地条目走 MediaStore；线上曲目（mediaId 以 `song:` 开头）按 songId 回后台换播放地址。
+     * 线上曲目和本地曲目可以混在同一个队列里。
+     */
     private suspend fun getAudioItemsByQueueKeys(queueKeys: List<PlaybackQueueSnapshotItem>): List<MediaItem> {
         if (queueKeys.isEmpty()) {
             return emptyList()
         }
+        val localItems = getLocalAudioItemsByQueueKeys(queueKeys)
+        val onlineItems = getOnlineAudioItemsByQueueKeys(queueKeys)
+        if (onlineItems.isEmpty()) {
+            return localItems
+        }
+        val merged = localItems + onlineItems
+        return restoreQueueItemOccurrences(queueKeys, merged)
+    }
+
+    private suspend fun getOnlineAudioItemsByQueueKeys(
+        queueKeys: List<PlaybackQueueSnapshotItem>,
+    ): List<MediaItem> {
+        val settings = dataSourceSettingsStore.settings.first()
+        if (!settings.isOnline || settings.baseUrl.isBlank()) {
+            return emptyList()
+        }
+        val songIds =
+            queueKeys
+                .mapNotNull { it.queueSongId() }
+                .distinct()
+                .take(OnlineQueueRestoreMaxSongs)
+        if (songIds.isEmpty()) {
+            return emptyList()
+        }
+        val api = SmartisanApi(settings.baseUrl, settings.token)
+        return songIds.mapNotNull { songId ->
+            val song = runCatching { api.song(songId) }.getOrNull() ?: return@mapNotNull null
+            val url = song.audioUrl?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            MediaItem.Builder()
+                .setUri(url)
+                .setMediaId("song:${song.id}")
+                .setMediaMetadata(
+                    androidx.media3.common.MediaMetadata.Builder()
+                        .setTitle(song.title)
+                        .setArtist(song.artist)
+                        .build()
+                )
+                .build()
+        }
+    }
+
+    private suspend fun getLocalAudioItemsByQueueKeys(queueKeys: List<PlaybackQueueSnapshotItem>): List<MediaItem> {
         return if (hasAudioPermission()) {
             val exclusions = if (exclusionsReady.isCompleted) {
                 exclusionsSnapshot
@@ -402,6 +462,29 @@ class PlaybackService : MediaLibraryService() {
                 .toList()
         } else {
             emptyList()
+        }
+    }
+
+    private fun PlaybackQueueSnapshotItem.queueSongId(): Long? {
+        mediaId.songIdFromKey()?.let { return it }
+        return stableKey.songIdFromKey()
+    }
+
+    /** 线上模式把单曲进度同步到后台，本地模式只留本地记录。 */
+    private suspend fun reportSongProgress(
+        songKey: String,
+        songId: Long?,
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val settings = dataSourceSettingsStore.settings.first()
+        if (!settings.isOnline || settings.baseUrl.isBlank() || !settings.hasToken) {
+            return
+        }
+        val completed = durationMs > 0L && positionMs >= durationMs - OnlineProgressCompletedGuardMs
+        runCatching {
+            SmartisanApi(settings.baseUrl, settings.token)
+                .reportProgress(songKey, songId, positionMs, durationMs, completed)
         }
     }
 

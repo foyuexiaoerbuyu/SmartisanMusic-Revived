@@ -17,9 +17,15 @@ internal class PlaybackSessionStateCoordinator(
     private val scope: CoroutineScope,
     private val canLoadLibraryItems: () -> Boolean,
     private val loadLibraryItemsByQueueKeys: suspend (List<PlaybackQueueSnapshotItem>) -> List<MediaItem>,
+    private val songProgressStore: SongProgressStore,
+    private val onSongProgressReported:
+        (suspend (songKey: String, songId: Long?, positionMs: Long, durationMs: Long) -> Unit)? = null,
 ) {
 
     private var persistJob: Job? = null
+    private var resumeJob: Job? = null
+    private var resumedSongKey: String? = null
+    private var lastSampledSong: Pair<String, Long>? = null
     private var periodicSaveJob: Job? = null
     private var restoring = false
     private var lastQueuedSnapshot: PlaybackSessionSnapshot? = null
@@ -40,6 +46,12 @@ internal class PlaybackSessionStateCoordinator(
                 events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
             ) {
                 persist(delayMillis = PlaybackSessionDebounceSaveMs)
+            }
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                lastSampledSong?.let { (songKey, positionMs) ->
+                    recordSongProgress(songKey, positionMs, durationHintMs = 0L)
+                }
+                resumeSavedPosition()
             }
         }
     }
@@ -81,6 +93,54 @@ internal class PlaybackSessionStateCoordinator(
             stateStore.save(snapshot)
         }
         lastQueuedSnapshot = snapshot
+        recordCurrentSongProgress()
+    }
+
+    /** 记录当前曲目进度：本地 DataStore 一份，线上模式再上报后台一份。 */
+    private fun recordCurrentSongProgress() {
+        val item = player.currentMediaItem ?: return
+        val songKey = item.songProgressKey()
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        lastSampledSong = songKey to positionMs
+        recordSongProgress(songKey, positionMs, player.duration.coerceAtLeast(0L))
+    }
+
+    private fun sampleCurrentSong() {
+        val item = player.currentMediaItem ?: return
+        lastSampledSong = item.songProgressKey() to player.currentPosition.coerceAtLeast(0L)
+    }
+
+    private fun recordSongProgress(songKey: String, positionMs: Long, durationHintMs: Long) {
+        if (songKey.isBlank() || positionMs <= 0L) return
+        val durationMs = durationHintMs.coerceAtLeast(0L)
+        val songId = songKey.songIdFromKey()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                songProgressStore.record(songKey, positionMs, durationMs)
+            }
+            onSongProgressReported?.invoke(songKey, songId, positionMs, durationMs)
+        }
+    }
+
+    /** 起播时若这首歌有历史进度，自动跳回上次位置。 */
+    private fun resumeSavedPosition() {
+        if (restoring) return
+        resumeJob?.cancel()
+        resumeJob = scope.launch {
+            delay(SongResumeDelayMs)
+            if (restoring) return@launch
+            val item = player.currentMediaItem ?: return@launch
+            val songKey = item.songProgressKey()
+            if (songKey.isBlank() || songKey == resumedSongKey) return@launch
+            resumedSongKey = songKey
+            val savedPositionMs = withContext(Dispatchers.IO) {
+                songProgressStore.resumePositionOf(songKey)
+            }
+            if (savedPositionMs <= 0L) return@launch
+            val durationMs = player.duration
+            if (durationMs > 0L && savedPositionMs >= durationMs - SongResumeTailGuardMs) return@launch
+            player.seekTo(savedPositionMs)
+        }
     }
 
     private fun restore() {
@@ -149,13 +209,16 @@ internal class PlaybackSessionStateCoordinator(
             if (shouldSkipEmptyQueueSave(snapshot)) {
                 return@launch
             }
+            sampleCurrentSong()
             if (snapshot == lastQueuedSnapshot) {
+                recordCurrentSongProgress()
                 return@launch
             }
             withContext(Dispatchers.IO) {
                 stateStore.save(snapshot)
             }
             lastQueuedSnapshot = snapshot
+            recordCurrentSongProgress()
         }
     }
 
@@ -166,6 +229,8 @@ internal class PlaybackSessionStateCoordinator(
     private companion object {
         private const val PlaybackSessionDebounceSaveMs = 250L
         private const val PlaybackSessionPeriodicSaveIntervalMs = 15_000L
+        private const val SongResumeDelayMs = 400L
+        private const val SongResumeTailGuardMs = 10_000L
     }
 }
 
@@ -201,6 +266,24 @@ private fun Player.toPlaybackSessionSnapshot(): PlaybackSessionSnapshot {
         repeatMode = repeatMode.sanitizedRepeatMode(),
         shuffleModeEnabled = shuffleModeEnabled,
     )
+}
+
+/** 单曲进度的键：优先用稳定曲库键，其次用 MediaItem 的 mediaId。 */
+internal fun MediaItem.songProgressKey(): String {
+    val stable = stableKey.orEmpty().trim()
+    return if (stable.isNotEmpty()) stable else mediaId.trim()
+}
+
+/** 线上曲目的 mediaId 约定为 `song:{id}`，据此还原后台歌曲 id。 */
+internal fun String.songIdFromKey(): Long? {
+    val trimmed = trim()
+    val rawId =
+        when {
+            trimmed.startsWith("song:") -> trimmed.removePrefix("song:")
+            trimmed.startsWith("online:") -> trimmed.removePrefix("online:")
+            else -> null
+        } ?: return null
+    return rawId.substringBefore(':').toLongOrNull()
 }
 
 private fun MediaItem.toPlaybackQueueSnapshotItem(mediaId: String): PlaybackQueueSnapshotItem {

@@ -209,4 +209,27 @@
     <string name="navigation_editor_unpin_replacing">移到更多并替换首项</string>
     <string name="navigation_editor_item_moved">已移动%1$s</string>
     <string name="navigation_editor_items_swapped">已交换%1$s和%2$s</string>
+
+    <string name="settings_section_data_source">数据源</string>
+    <string name="data_source_mode">曲库来源</string>
+    <string name="data_source_local">本地</string>
+    <string name="data_source_online">线上</string>
+    <string name="data_source_base_url">后台地址</string>
+    <string name="data_source_account">账号</string>
+    <string name="data_source_login">登录</string>
+    <string name="data_source_logout">退出登录</string>
+    <string name="data_source_not_logged_in">未登录</string>
+    <string name="data_source_online_library">线上曲库</string>
+    <string name="data_source_search_hint">搜索曲库或聚合音源</string>
+    <string name="data_source_search_action">搜索</string>
+    <string name="data_source_transfer">转存</string>
+    <string name="data_source_transferring">转存中…</string>
+    <string name="data_source_login_title">登录后台</string>
+    <string name="data_source_username">用户名</string>
+    <string name="data_source_password">密码</string>
+    <string name="data_source_base_url_title">后台地址</string>
+    <string name="data_source_library_empty">曲库还是空的，先用下面的搜索转存几首吧</string>
+    <string name="data_source_confirm">确定</string>
+    <string name="data_source_cancel">取消</string>
+    <string name="data_source_connection_failed">连接失败</string>
 </resources>

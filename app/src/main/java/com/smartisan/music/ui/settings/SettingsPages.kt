@@ -45,6 +45,15 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartisan.music.R
+import kotlinx.coroutines.launch
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import com.smartisan.music.data.remote.RemoteSearchItem
+import com.smartisan.music.data.remote.RemoteSong
+import com.smartisan.music.data.remote.SmartisanApi
+import com.smartisan.music.playback.LocalPlaybackController
 import com.smartisan.music.data.settings.*
 import com.smartisan.music.launcher.AppIcon
 import com.smartisan.music.ui.components.*
@@ -60,6 +69,7 @@ internal fun SettingsRootPage(
     navigationSettings: NavigationSettings,
     themeMode: ThemeMode,
     appIcon: AppIcon,
+    dataSourceSettings: DataSourceSettings,
     onClose: () -> Unit,
     onScratchEnabledChange: (Boolean) -> Unit,
     onHidePlayerAxisEnabledChange: (Boolean) -> Unit,
@@ -69,9 +79,29 @@ internal fun SettingsRootPage(
     onNavigationClick: () -> Unit,
     onAppIconClick: () -> Unit,
     onThemeClick: () -> Unit,
+    onDataSourceClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     SettingsScaffold(active, stringResource(R.string.setting), onClose, modifier, complete = true) {
+        SettingsSection(R.string.settings_section_data_source) {
+            SettingsValueRow(
+                R.string.data_source_mode,
+                stringResource(
+                    if (dataSourceSettings.isOnline) R.string.data_source_online
+                    else R.string.data_source_local
+                ),
+                true,
+                RowShape.Top,
+                onDataSourceClick,
+            )
+            SettingsValueRow(
+                R.string.data_source_base_url,
+                dataSourceSettings.baseUrl.ifBlank { stringResource(R.string.not_set) },
+                true,
+                RowShape.Bottom,
+                onDataSourceClick,
+            )
+        }
         SettingsSection(R.string.settings_section_playback) {
             SettingsValueRow(
                 R.string.audio_fx,
@@ -915,6 +945,478 @@ internal fun ArtistSeparatorsDialog(
                 backgroundRes = R.drawable.revone_dialog_button_bg_selector,
                 textColorRes = R.color.blue_btn_text_color_selector,
             )
+        }
+    }
+}
+
+@Composable
+internal fun DataSourceSettingsPage(
+    active: Boolean,
+    settings: DataSourceSettings,
+    onClose: () -> Unit,
+    onModeChange: (DataSourceMode) -> Unit,
+    onBaseUrlChange: (String) -> Unit,
+    onLogin: suspend (String, String) -> Result<String>,
+    onSessionChange: (String, String) -> Unit,
+    onLogout: () -> Unit,
+    onTransfer: suspend (RemoteSearchItem) -> Result<RemoteSong>,
+    modifier: Modifier = Modifier,
+) {
+    val scope = rememberCoroutineScope()
+    val controller = LocalPlaybackController.current
+    var editingBaseUrl by remember { mutableStateOf(false) }
+    var loggingIn by remember { mutableStateOf(false) }
+    var keyword by rememberSaveable { mutableStateOf("") }
+    var results by remember { mutableStateOf<List<RemoteSearchItem>>(emptyList()) }
+    var searching by remember { mutableStateOf(false) }
+    var transferringKey by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var library by remember { mutableStateOf<List<RemoteSong>>(emptyList()) }
+    var loadingLibrary by remember { mutableStateOf(false) }
+
+    // 进入线上模式时先拉一页自有曲库，作为「线上曲库」入口
+    LaunchedEffect(settings.isOnline, settings.baseUrl) {
+        if (!settings.isOnline || settings.baseUrl.isBlank()) {
+            library = emptyList()
+            return@LaunchedEffect
+        }
+        loadingLibrary = true
+        runCatching { SmartisanApi(settings.baseUrl, settings.token).songs(pageSize = 50) }
+            .onSuccess { library = it }
+            .onFailure { status = it.message }
+        loadingLibrary = false
+    }
+
+    fun playSong(song: RemoteSong) {
+        val url = song.audioUrl?.takeIf(String::isNotBlank) ?: return
+        val mediaItem =
+            MediaItem.Builder()
+                .setUri(url)
+                .setMediaId("song:${song.id}")
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(song.title)
+                        .setArtist(song.artist)
+                        .build()
+                )
+                .build()
+        controller?.apply {
+            setMediaItem(mediaItem)
+            prepare()
+            play()
+        }
+    }
+
+    fun playItem(item: RemoteSearchItem) {
+        val url = item.playUrl ?: return
+        val mediaId = item.songId?.let { "song:$it" } ?: "remote:${item.sourceCode}:${item.trackId}"
+        val mediaItem =
+            MediaItem.Builder()
+                .setUri(url)
+                .setMediaId(mediaId)
+                .setMediaMetadata(
+                    MediaMetadata.Builder()
+                        .setTitle(item.title)
+                        .setArtist(item.artist)
+                        .build()
+                )
+                .build()
+        controller?.apply {
+            setMediaItem(mediaItem)
+            prepare()
+            play()
+        }
+    }
+
+    SettingsScaffold(
+        active,
+        stringResource(R.string.settings_section_data_source),
+        onClose,
+        modifier,
+    ) {
+        SettingsSection(R.string.settings_section_data_source) {
+            SettingsValueRow(
+                R.string.data_source_mode,
+                stringResource(
+                    if (settings.isOnline) R.string.data_source_online else R.string.data_source_local
+                ),
+                true,
+                RowShape.Top,
+            ) {
+                onModeChange(if (settings.isOnline) DataSourceMode.Local else DataSourceMode.Online)
+            }
+            SettingsValueRow(
+                R.string.data_source_base_url,
+                settings.baseUrl.ifBlank { stringResource(R.string.not_set) },
+                true,
+                RowShape.Middle,
+            ) {
+                editingBaseUrl = true
+            }
+            SettingsValueRow(
+                R.string.data_source_account,
+                if (settings.hasToken) {
+                    settings.username.ifBlank { stringResource(R.string.data_source_online) }
+                } else {
+                    stringResource(R.string.data_source_not_logged_in)
+                },
+                true,
+                RowShape.Bottom,
+            ) {
+                if (settings.hasToken) {
+                    onLogout()
+                } else {
+                    loggingIn = true
+                }
+            }
+        }
+        if (settings.isOnline) {
+            SettingsSection(R.string.data_source_online_library) {
+                if (loadingLibrary) {
+                    BasicText(
+                        "…",
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                        style = settingsTextStyle(summary = true),
+                    )
+                }
+                library.forEach { song ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { playSong(song) }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            BasicText(
+                                song.title,
+                                style = settingsTextStyle(summary = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                listOfNotNull(song.artist, song.album, song.sourceName)
+                                    .joinToString(" · "),
+                                style = settingsTextStyle(summary = true),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (!loadingLibrary && library.isEmpty()) {
+                    BasicText(
+                        stringResource(R.string.data_source_library_empty),
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                        style = settingsTextStyle(summary = true),
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = keyword,
+                        onValueChange = { keyword = it },
+                        modifier = Modifier.weight(1f),
+                        singleLine = true,
+                        textStyle = settingsTextStyle(summary = false),
+                        cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions =
+                            KeyboardActions(
+                                onSearch = {
+                                    scope.launch {
+                                        searching = true
+                                        status = null
+                                        runCatching {
+                                            SmartisanApi(settings.baseUrl, settings.token).search(keyword)
+                                        }
+                                            .onSuccess { results = it }
+                                            .onFailure { status = it.message }
+                                        searching = false
+                                    }
+                                }
+                            ),
+                        decorationBox = { inner ->
+                            if (keyword.isEmpty()) {
+                                BasicText(
+                                    stringResource(R.string.data_source_search_hint),
+                                    style = settingsTextStyle(summary = true),
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                    BasicText(
+                        stringResource(R.string.data_source_search_action),
+                        Modifier.clickable {
+                            scope.launch {
+                                searching = true
+                                status = null
+                                runCatching {
+                                    SmartisanApi(settings.baseUrl, settings.token).search(keyword)
+                                }
+                                    .onSuccess { results = it }
+                                    .onFailure { status = it.message }
+                                searching = false
+                            }
+                        },
+                        style = settingsTextStyle(summary = false).copy(fontWeight = FontWeight.Bold),
+                    )
+                }
+                status?.let { message ->
+                    BasicText(
+                        message,
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                        style = settingsTextStyle(summary = true),
+                    )
+                }
+                if (searching) {
+                    BasicText(
+                        "…",
+                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                        style = settingsTextStyle(summary = true),
+                    )
+                }
+                results.forEach { item ->
+                    val key = "${item.sourceCode}:${item.trackId}"
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { playItem(item) }
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            BasicText(
+                                item.title,
+                                style = settingsTextStyle(summary = false),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            BasicText(
+                                listOfNotNull(item.artist, item.album, item.sourceName)
+                                    .joinToString(" · "),
+                                style = settingsTextStyle(summary = true),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        val canTransfer = item.transferable && item.songId == null
+                        if (canTransfer) {
+                            BasicText(
+                                stringResource(
+                                    if (transferringKey == key) R.string.data_source_transferring
+                                    else R.string.data_source_transfer
+                                ),
+                                Modifier.clickable(enabled = transferringKey == null) {
+                                    transferringKey = key
+                                    scope.launch {
+                                        onTransfer(item)
+                                            .onSuccess { song ->
+                                                status = "${song.title} 已入库"
+                                                results =
+                                                    results.map {
+                                                        if (it.sourceCode == item.sourceCode &&
+                                                            it.trackId == item.trackId
+                                                        ) {
+                                                            it.copy(songId = song.id, playUrl = song.audioUrl ?: it.playUrl)
+                                                        } else {
+                                                            it
+                                                        }
+                                                    }
+                                            }
+                                            .onFailure { status = it.message }
+                                        transferringKey = null
+                                    }
+                                },
+                                style = settingsTextStyle(summary = false),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        SettingsGap()
+    }
+
+    if (editingBaseUrl) {
+        TextInputDialog(
+            titleRes = R.string.data_source_base_url_title,
+            initialValue = settings.baseUrl,
+            onDismiss = { editingBaseUrl = false },
+            onConfirm = { value ->
+                editingBaseUrl = false
+                onBaseUrlChange(value.replace(" ", ""))
+            },
+        )
+    }
+
+    if (loggingIn) {
+        LoginDialog(
+            onDismiss = { loggingIn = false },
+            onSubmit = { username, password ->
+                scope.launch {
+                    onLogin(username, password)
+                        .onSuccess { token ->
+                            onSessionChange(username, token)
+                            loggingIn = false
+                            status = null
+                        }
+                        .onFailure { status = it.message }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TextInputDialog(
+    titleRes: Int,
+    initialValue: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var value by rememberSaveable(initialValue) { mutableStateOf(initialValue) }
+    SmartisanModal(
+        onDismiss,
+        Modifier.widthIn(max = dimensionResource(R.dimen.revone_global_dialog_content_width))
+            .fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .smartisanPainterBackground(
+                    rememberSmartisanDrawablePainter(R.drawable.revone_global_dialog_shape_background)
+                )
+                .padding(vertical = 12.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().height(44.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                BasicText(
+                    stringResource(titleRes),
+                    style =
+                        TextStyle(
+                            color = colorResource(R.color.title_color),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            platformStyle = PlatformTextStyle(includeFontPadding = true),
+                        ),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = { value = it },
+                    modifier = Modifier.weight(1f),
+                    singleLine = true,
+                    textStyle = settingsTextStyle(summary = false),
+                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                BasicText(
+                    stringResource(R.string.data_source_cancel),
+                    Modifier.clickable { onDismiss() }.padding(18.dp),
+                    style = settingsTextStyle(summary = false),
+                )
+                BasicText(
+                    stringResource(R.string.data_source_confirm),
+                    Modifier.clickable { onConfirm(value) }.padding(18.dp),
+                    style = settingsTextStyle(summary = false).copy(fontWeight = FontWeight.Bold),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoginDialog(
+    onDismiss: () -> Unit,
+    onSubmit: (String, String) -> Unit,
+) {
+    var username by rememberSaveable { mutableStateOf("") }
+    var password by rememberSaveable { mutableStateOf("") }
+    SmartisanModal(
+        onDismiss,
+        Modifier.widthIn(max = dimensionResource(R.dimen.revone_global_dialog_content_width))
+            .fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth()
+                .smartisanPainterBackground(
+                    rememberSmartisanDrawablePainter(R.drawable.revone_global_dialog_shape_background)
+                )
+                .padding(vertical = 12.dp),
+        ) {
+            Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                BasicText(
+                    stringResource(R.string.data_source_login_title),
+                    style =
+                        TextStyle(
+                            color = colorResource(R.color.title_color),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            platformStyle = PlatformTextStyle(includeFontPadding = true),
+                        ),
+                )
+            }
+            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                BasicTextField(
+                    value = username,
+                    onValueChange = { username = it },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    singleLine = true,
+                    textStyle = settingsTextStyle(summary = false),
+                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
+                    decorationBox = { inner ->
+                        if (username.isEmpty()) {
+                            BasicText(
+                                stringResource(R.string.data_source_username),
+                                style = settingsTextStyle(summary = true),
+                            )
+                        }
+                        inner()
+                    },
+                )
+                BasicTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    singleLine = true,
+                    textStyle = settingsTextStyle(summary = false),
+                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    visualTransformation = PasswordVisualTransformation(),
+                    decorationBox = { inner ->
+                        if (password.isEmpty()) {
+                            BasicText(
+                                stringResource(R.string.data_source_password),
+                                style = settingsTextStyle(summary = true),
+                            )
+                        }
+                        inner()
+                    },
+                )
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                BasicText(
+                    stringResource(R.string.data_source_cancel),
+                    Modifier.clickable { onDismiss() }.padding(18.dp),
+                    style = settingsTextStyle(summary = false),
+                )
+                BasicText(
+                    stringResource(R.string.data_source_login),
+                    Modifier.clickable {
+                        onSubmit(username.trim(), password)
+                    }
+                        .padding(18.dp),
+                    style = settingsTextStyle(summary = false).copy(fontWeight = FontWeight.Bold),
+                )
+            }
         }
     }
 }

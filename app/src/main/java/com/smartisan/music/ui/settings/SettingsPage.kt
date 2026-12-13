@@ -6,13 +6,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.colorResource
 import com.smartisan.music.R
+import com.smartisan.music.data.remote.SmartisanApi
 import com.smartisan.music.data.settings.*
 import com.smartisan.music.launcher.AppIconManager
 import com.smartisan.music.ui.shell.PageStackTransition
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SettingsPage(
@@ -36,6 +42,10 @@ internal fun SettingsPage(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val dataSourceStore = remember(context) { DataSourceSettingsStore(context.applicationContext) }
+    val dataSourceSettings by
+        dataSourceStore.settings.collectAsState(initial = DataSourceSettings())
+    val dataSourceScope = rememberCoroutineScope()
     val appIconManager = remember(context) { AppIconManager(context) }
     var appIcon by remember(appIconManager) { mutableStateOf(appIconManager.currentIcon()) }
     var editingArtistSeparators by remember { mutableStateOf(false) }
@@ -61,6 +71,7 @@ internal fun SettingsPage(
                 navigationSettings = navigationSettings,
                 themeMode = themeMode,
                 appIcon = appIcon,
+                dataSourceSettings = dataSourceSettings,
                 onClose = onClose,
                 onScratchEnabledChange = onScratchEnabledChange,
                 onHidePlayerAxisEnabledChange = onHidePlayerAxisEnabledChange,
@@ -80,6 +91,9 @@ internal fun SettingsPage(
                 },
                 onThemeClick = {
                     onSecondaryPageChange(SettingsSecondaryPage.Theme)
+                },
+                onDataSourceClick = {
+                    onSecondaryPageChange(SettingsSecondaryPage.DataSource)
                 },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -116,6 +130,42 @@ internal fun SettingsPage(
                             onSecondaryPageChange(null)
                         },
                         onThemeModeChange = onThemeModeChange,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                SettingsSecondaryPage.DataSource ->
+                    DataSourceSettingsPage(
+                        active = active,
+                        settings = dataSourceSettings,
+                        onClose = {
+                            onSecondaryPageChange(null)
+                        },
+                        onModeChange = { mode ->
+                            dataSourceScope.launch { dataSourceStore.setMode(mode) }
+                        },
+                        onBaseUrlChange = { url ->
+                            dataSourceScope.launch { dataSourceStore.setBaseUrl(url) }
+                        },
+                        onLogin = { username, password ->
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    SmartisanApi(dataSourceSettings.baseUrl).login(username, password)
+                                }
+                            }
+                        },
+                        onSessionChange = { username, token ->
+                            dataSourceScope.launch { dataSourceStore.setSession(username, token) }
+                        },
+                        onLogout = {
+                            dataSourceScope.launch { dataSourceStore.clearSession() }
+                        },
+                        onTransfer = { item ->
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    SmartisanApi(dataSourceSettings.baseUrl, dataSourceSettings.token)
+                                        .transfer(item)
+                                }
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     )
                 SettingsSecondaryPage.AppIcon ->
@@ -164,6 +214,7 @@ internal fun SettingsPage(
 }
 
 internal enum class SettingsSecondaryPage {
+    DataSource,
     AudioFx,
     Navigation,
     Theme,
