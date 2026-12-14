@@ -1,5 +1,6 @@
 package com.smartisan.music.data.remote
 
+import android.util.Log
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -19,10 +20,15 @@ data class RemoteSong(
     val artist: String?,
     val album: String?,
     val genre: String?,
+    val albumArtist: String?,
+    val trackNumber: Int?,
+    val releaseYear: Int?,
     val durationSeconds: Int?,
     val coverUrl: String?,
     val audioUrl: String?,
     val lyric: String?,
+    val fileFormat: String?,
+    val playCount: Int?,
     val sourceCode: String?,
     val sourceName: String?,
     val loved: Boolean = false,
@@ -168,10 +174,15 @@ class SmartisanApi(
             artist = item.artist,
             album = item.album,
             genre = null,
+            albumArtist = null,
+            trackNumber = null,
+            releaseYear = null,
             durationSeconds = item.durationSeconds,
-            coverUrl = item.coverUrl,
-            audioUrl = data.optStringOrNull("audioUrl"),
+            coverUrl = resolveBackendUrl(item.coverUrl),
+            audioUrl = resolveBackendUrl(data.optStringOrNull("audioUrl")),
             lyric = null,
+            fileFormat = data.optStringOrNull("fileFormat"),
+            playCount = data.optIntOrNull("playCount"),
             sourceCode = data.optStringOrNull("sourceCode"),
             sourceName = data.optStringOrNull("sourceName"),
         )
@@ -222,6 +233,22 @@ class SmartisanApi(
         Unit
     }
 
+    /**
+     * 归一化本站音频/封面直链：历史库里可能写死模拟器回环地址 10.0.2.2，真机不可达；
+     * 这里把回环/本机占位 host 替换为当前后台地址，第三方外链原样保留。
+     */
+    private fun resolveBackendUrl(raw: String?): String? {
+        val url = raw?.toHttpUrlOrNull() ?: return raw
+        if (url.host !in LoopbackHosts) return raw
+        val base = baseUrl.trim().trimEnd('/').toHttpUrlOrNull() ?: return raw
+        return url.newBuilder()
+            .scheme(base.scheme)
+            .host(base.host)
+            .port(base.port)
+            .build()
+            .toString()
+    }
+
     private fun request(
         path: String,
         query: Map<String, String> = emptyMap(),
@@ -235,6 +262,7 @@ class SmartisanApi(
             ?: throw RemoteApiException("后台地址不合法: $baseUrl")
         query.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         val requestBuilder = Request.Builder().url(builder.build())
+        Log.d("SmartisanApi", "GET ${builder.build()}")
         if (token.isNotBlank()) {
             requestBuilder.header("Authorization", "Bearer $token")
         }
@@ -244,6 +272,7 @@ class SmartisanApi(
         }
         client.newCall(requestBuilder.build()).execute().use { response ->
             val text = response.body?.string().orEmpty()
+            Log.d("SmartisanApi", "code=${response.code} body=${text.take(120)}")
             if (!response.isSuccessful) {
                 throw RemoteApiException("请求失败 ${response.code}: ${text.take(200)}")
             }
@@ -266,10 +295,15 @@ class SmartisanApi(
             artist = optStringOrNull("artist"),
             album = optStringOrNull("album"),
             genre = optStringOrNull("genre"),
+            albumArtist = optStringOrNull("albumArtist"),
+            trackNumber = optIntOrNull("trackNumber"),
+            releaseYear = optIntOrNull("releaseYear"),
             durationSeconds = optIntOrNull("duration"),
-            coverUrl = optStringOrNull("coverUrl"),
-            audioUrl = optStringOrNull("audioUrl"),
+            coverUrl = resolveBackendUrl(optStringOrNull("coverUrl")),
+            audioUrl = resolveBackendUrl(optStringOrNull("audioUrl")),
             lyric = optStringOrNull("lyric"),
+            fileFormat = optStringOrNull("fileFormat"),
+            playCount = optIntOrNull("playCount"),
             sourceCode = optStringOrNull("sourceCode"),
             sourceName = optStringOrNull("sourceName"),
             loved = optBoolean("loved", false),
@@ -278,6 +312,7 @@ class SmartisanApi(
 
     private companion object {
         val JsonMediaType = "application/json; charset=utf-8".toMediaType()
+        val LoopbackHosts = setOf("10.0.2.2", "127.0.0.1", "localhost", "::1")
     }
 }
 

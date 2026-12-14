@@ -1,5 +1,6 @@
 package com.smartisan.music.ui.settings
 
+import android.widget.Toast
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -28,6 +29,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.*
@@ -48,12 +50,6 @@ import com.smartisan.music.R
 import kotlinx.coroutines.launch
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import com.smartisan.music.data.remote.RemoteSearchItem
-import com.smartisan.music.data.remote.RemoteSong
-import com.smartisan.music.data.remote.SmartisanApi
-import com.smartisan.music.playback.LocalPlaybackController
 import com.smartisan.music.data.settings.*
 import com.smartisan.music.launcher.AppIcon
 import com.smartisan.music.ui.components.*
@@ -91,14 +87,7 @@ internal fun SettingsRootPage(
                     else R.string.data_source_local
                 ),
                 true,
-                RowShape.Top,
-                onDataSourceClick,
-            )
-            SettingsValueRow(
-                R.string.data_source_base_url,
-                dataSourceSettings.baseUrl.ifBlank { stringResource(R.string.not_set) },
-                true,
-                RowShape.Bottom,
+                RowShape.Single,
                 onDataSourceClick,
             )
         }
@@ -850,7 +839,7 @@ internal fun ArtistSeparatorsDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             BasicText(
-                                "$separator  ×",
+                                "$separator  脳",
                                 style =
                                     settingsTextStyle(summary = true)
                                         .copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
@@ -959,74 +948,13 @@ internal fun DataSourceSettingsPage(
     onLogin: suspend (String, String) -> Result<String>,
     onSessionChange: (String, String) -> Unit,
     onLogout: () -> Unit,
-    onTransfer: suspend (RemoteSearchItem) -> Result<RemoteSong>,
     modifier: Modifier = Modifier,
 ) {
     val scope = rememberCoroutineScope()
-    val controller = LocalPlaybackController.current
+    val context = LocalContext.current.applicationContext
     var editingBaseUrl by remember { mutableStateOf(false) }
     var loggingIn by remember { mutableStateOf(false) }
-    var keyword by rememberSaveable { mutableStateOf("") }
-    var results by remember { mutableStateOf<List<RemoteSearchItem>>(emptyList()) }
-    var searching by remember { mutableStateOf(false) }
-    var transferringKey by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
-    var library by remember { mutableStateOf<List<RemoteSong>>(emptyList()) }
-    var loadingLibrary by remember { mutableStateOf(false) }
-
-    // 进入线上模式时先拉一页自有曲库，作为「线上曲库」入口
-    LaunchedEffect(settings.isOnline, settings.baseUrl) {
-        if (!settings.isOnline || settings.baseUrl.isBlank()) {
-            library = emptyList()
-            return@LaunchedEffect
-        }
-        loadingLibrary = true
-        runCatching { SmartisanApi(settings.baseUrl, settings.token).songs(pageSize = 50) }
-            .onSuccess { library = it }
-            .onFailure { status = it.message }
-        loadingLibrary = false
-    }
-
-    fun playSong(song: RemoteSong) {
-        val url = song.audioUrl?.takeIf(String::isNotBlank) ?: return
-        val mediaItem =
-            MediaItem.Builder()
-                .setUri(url)
-                .setMediaId("song:${song.id}")
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(song.title)
-                        .setArtist(song.artist)
-                        .build()
-                )
-                .build()
-        controller?.apply {
-            setMediaItem(mediaItem)
-            prepare()
-            play()
-        }
-    }
-
-    fun playItem(item: RemoteSearchItem) {
-        val url = item.playUrl ?: return
-        val mediaId = item.songId?.let { "song:$it" } ?: "remote:${item.sourceCode}:${item.trackId}"
-        val mediaItem =
-            MediaItem.Builder()
-                .setUri(url)
-                .setMediaId(mediaId)
-                .setMediaMetadata(
-                    MediaMetadata.Builder()
-                        .setTitle(item.title)
-                        .setArtist(item.artist)
-                        .build()
-                )
-                .build()
-        controller?.apply {
-            setMediaItem(mediaItem)
-            prepare()
-            play()
-        }
-    }
 
     SettingsScaffold(
         active,
@@ -1047,7 +975,7 @@ internal fun DataSourceSettingsPage(
             }
             SettingsValueRow(
                 R.string.data_source_base_url,
-                settings.baseUrl.ifBlank { stringResource(R.string.not_set) },
+                settings.effectiveBaseUrl,
                 true,
                 RowShape.Middle,
             ) {
@@ -1070,171 +998,12 @@ internal fun DataSourceSettingsPage(
                 }
             }
         }
-        if (settings.isOnline) {
-            SettingsSection(R.string.data_source_online_library) {
-                if (loadingLibrary) {
-                    BasicText(
-                        "…",
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                        style = settingsTextStyle(summary = true),
-                    )
-                }
-                library.forEach { song ->
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { playSong(song) }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            BasicText(
-                                song.title,
-                                style = settingsTextStyle(summary = false),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            BasicText(
-                                listOfNotNull(song.artist, song.album, song.sourceName)
-                                    .joinToString(" · "),
-                                style = settingsTextStyle(summary = true),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-                if (!loadingLibrary && library.isEmpty()) {
-                    BasicText(
-                        stringResource(R.string.data_source_library_empty),
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                        style = settingsTextStyle(summary = true),
-                    )
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    BasicTextField(
-                        value = keyword,
-                        onValueChange = { keyword = it },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        textStyle = settingsTextStyle(summary = false),
-                        cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions =
-                            KeyboardActions(
-                                onSearch = {
-                                    scope.launch {
-                                        searching = true
-                                        status = null
-                                        runCatching {
-                                            SmartisanApi(settings.baseUrl, settings.token).search(keyword)
-                                        }
-                                            .onSuccess { results = it }
-                                            .onFailure { status = it.message }
-                                        searching = false
-                                    }
-                                }
-                            ),
-                        decorationBox = { inner ->
-                            if (keyword.isEmpty()) {
-                                BasicText(
-                                    stringResource(R.string.data_source_search_hint),
-                                    style = settingsTextStyle(summary = true),
-                                )
-                            }
-                            inner()
-                        },
-                    )
-                    BasicText(
-                        stringResource(R.string.data_source_search_action),
-                        Modifier.clickable {
-                            scope.launch {
-                                searching = true
-                                status = null
-                                runCatching {
-                                    SmartisanApi(settings.baseUrl, settings.token).search(keyword)
-                                }
-                                    .onSuccess { results = it }
-                                    .onFailure { status = it.message }
-                                searching = false
-                            }
-                        },
-                        style = settingsTextStyle(summary = false).copy(fontWeight = FontWeight.Bold),
-                    )
-                }
-                status?.let { message ->
-                    BasicText(
-                        message,
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                        style = settingsTextStyle(summary = true),
-                    )
-                }
-                if (searching) {
-                    BasicText(
-                        "…",
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
-                        style = settingsTextStyle(summary = true),
-                    )
-                }
-                results.forEach { item ->
-                    val key = "${item.sourceCode}:${item.trackId}"
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { playItem(item) }
-                            .padding(horizontal = 18.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            BasicText(
-                                item.title,
-                                style = settingsTextStyle(summary = false),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            BasicText(
-                                listOfNotNull(item.artist, item.album, item.sourceName)
-                                    .joinToString(" · "),
-                                style = settingsTextStyle(summary = true),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        val canTransfer = item.transferable && item.songId == null
-                        if (canTransfer) {
-                            BasicText(
-                                stringResource(
-                                    if (transferringKey == key) R.string.data_source_transferring
-                                    else R.string.data_source_transfer
-                                ),
-                                Modifier.clickable(enabled = transferringKey == null) {
-                                    transferringKey = key
-                                    scope.launch {
-                                        onTransfer(item)
-                                            .onSuccess { song ->
-                                                status = "${song.title} 已入库"
-                                                results =
-                                                    results.map {
-                                                        if (it.sourceCode == item.sourceCode &&
-                                                            it.trackId == item.trackId
-                                                        ) {
-                                                            it.copy(songId = song.id, playUrl = song.audioUrl ?: it.playUrl)
-                                                        } else {
-                                                            it
-                                                        }
-                                                    }
-                                            }
-                                            .onFailure { status = it.message }
-                                        transferringKey = null
-                                    }
-                                },
-                                style = settingsTextStyle(summary = false),
-                            )
-                        }
-                    }
-                }
-            }
+        status?.let { message ->
+            BasicText(
+                message,
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
+                style = settingsTextStyle(summary = true),
+            )
         }
         SettingsGap()
     }
@@ -1242,7 +1011,7 @@ internal fun DataSourceSettingsPage(
     if (editingBaseUrl) {
         TextInputDialog(
             titleRes = R.string.data_source_base_url_title,
-            initialValue = settings.baseUrl,
+            initialValue = settings.effectiveBaseUrl,
             onDismiss = { editingBaseUrl = false },
             onConfirm = { value ->
                 editingBaseUrl = false
@@ -1262,7 +1031,17 @@ internal fun DataSourceSettingsPage(
                             loggingIn = false
                             status = null
                         }
-                        .onFailure { status = it.message }
+                        .onFailure { e ->
+                            val message =
+                                when (e) {
+                                    is java.net.ConnectException,
+                                    is java.net.UnknownHostException,
+                                    is java.net.SocketTimeoutException ->
+                                        "无法连接后台，请检查网络或后台地址"
+                                    else -> e.message ?: "登录失败"
+                                }
+                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                        }
                 }
             },
         )
@@ -1305,16 +1084,30 @@ private fun TextInputDialog(
                 )
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .height(40.dp)
+                    .smartisanPainterBackground(
+                        rememberSmartisanDrawablePainter(R.drawable.edit_text_bg)
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BasicTextField(
                     value = value,
                     onValueChange = { value = it },
-                    modifier = Modifier.weight(1f),
+                    modifier =
+                        Modifier.weight(1f)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                     singleLine = true,
-                    textStyle = settingsTextStyle(summary = false),
-                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
+                    textStyle =
+                        TextStyle(
+                            color = colorResource(R.color.editor_text_color),
+                            fontSize = 15.sp,
+                            platformStyle = PlatformTextStyle(includeFontPadding = true),
+                        ),
+                    cursorBrush = SolidColor(colorResource(R.color.editor_text_color)),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { onConfirm(value) }),
                 )
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -1338,8 +1131,9 @@ private fun LoginDialog(
     onDismiss: () -> Unit,
     onSubmit: (String, String) -> Unit,
 ) {
-    var username by rememberSaveable { mutableStateOf("") }
-    var password by rememberSaveable { mutableStateOf("") }
+    // 联调临时预填测试账号，正式包前改回空
+    var username by rememberSaveable { mutableStateOf("admin") }
+    var password by rememberSaveable { mutableStateOf("admin123") }
     SmartisanModal(
         onDismiss,
         Modifier.widthIn(max = dimensionResource(R.dimen.revone_global_dialog_content_width))
@@ -1364,43 +1158,94 @@ private fun LoginDialog(
                         ),
                 )
             }
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
-                BasicTextField(
-                    value = username,
-                    onValueChange = { username = it },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    singleLine = true,
-                    textStyle = settingsTextStyle(summary = false),
-                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
-                    decorationBox = { inner ->
-                        if (username.isEmpty()) {
-                            BasicText(
-                                stringResource(R.string.data_source_username),
-                                style = settingsTextStyle(summary = true),
-                            )
-                        }
-                        inner()
-                    },
-                )
-                BasicTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                    singleLine = true,
-                    textStyle = settingsTextStyle(summary = false),
-                    cursorBrush = SolidColor(colorResource(R.color.setting_item_text_color)),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    visualTransformation = PasswordVisualTransformation(),
-                    decorationBox = { inner ->
-                        if (password.isEmpty()) {
-                            BasicText(
-                                stringResource(R.string.data_source_password),
-                                style = settingsTextStyle(summary = true),
-                            )
-                        }
-                        inner()
-                    },
-                )
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .smartisanPainterBackground(
+                            rememberSmartisanDrawablePainter(R.drawable.edit_text_bg)
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = username,
+                        onValueChange = { username = it },
+                        modifier =
+                            Modifier.weight(1f)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        singleLine = true,
+                        textStyle =
+                            TextStyle(
+                                color = colorResource(R.color.editor_text_color),
+                                fontSize = 15.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = true),
+                            ),
+                        cursorBrush = SolidColor(colorResource(R.color.editor_text_color)),
+                        decorationBox = { inner ->
+                            if (username.isEmpty()) {
+                                BasicText(
+                                    stringResource(R.string.data_source_username),
+                                    style =
+                                        TextStyle(
+                                            color =
+                                                colorResource(R.color.editor_hint_text_color),
+                                            fontSize = 15.sp,
+                                            platformStyle =
+                                                PlatformTextStyle(includeFontPadding = true),
+                                        ),
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(40.dp)
+                        .smartisanPainterBackground(
+                            rememberSmartisanDrawablePainter(R.drawable.edit_text_bg)
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BasicTextField(
+                        value = password,
+                        onValueChange = { password = it },
+                        modifier =
+                            Modifier.weight(1f)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        singleLine = true,
+                        textStyle =
+                            TextStyle(
+                                color = colorResource(R.color.editor_text_color),
+                                fontSize = 15.sp,
+                                platformStyle = PlatformTextStyle(includeFontPadding = true),
+                            ),
+                        cursorBrush = SolidColor(colorResource(R.color.editor_text_color)),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        visualTransformation = PasswordVisualTransformation(),
+                        decorationBox = { inner ->
+                            if (password.isEmpty()) {
+                                BasicText(
+                                    stringResource(R.string.data_source_password),
+                                    style =
+                                        TextStyle(
+                                            color =
+                                                colorResource(R.color.editor_hint_text_color),
+                                            fontSize = 15.sp,
+                                            platformStyle =
+                                                PlatformTextStyle(includeFontPadding = true),
+                                        ),
+                                )
+                            }
+                            inner()
+                        },
+                    )
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 BasicText(
@@ -1411,6 +1256,8 @@ private fun LoginDialog(
                 BasicText(
                     stringResource(R.string.data_source_login),
                     Modifier.clickable {
+                        android.util.Log.d("LoginDialog", "submit user=${username.trim()} pwLen=${password.length}")
+                        println("LoginDialog submit user=${username.trim()} pwLen=${password.length}")
                         onSubmit(username.trim(), password)
                     }
                         .padding(18.dp),

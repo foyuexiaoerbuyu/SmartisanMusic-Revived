@@ -20,3 +20,7 @@ Thumbs.db
 
 # Reverse engineering workspace
 /reverse/*
+
+# Build & runtime logs
+/*.log
+/logs/

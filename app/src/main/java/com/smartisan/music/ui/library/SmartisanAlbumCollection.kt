@@ -440,7 +440,7 @@ private fun LibraryAlbumTile(
                 role = if (editMode) Role.Checkbox else Role.Button,
                 onClick = smartisanClick(onClick),
             )
-            .semantics { if (editMode) this.selected = selected },
+            .semantics(mergeDescendants = true) { if (editMode) this.selected = selected },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(coverModifier.size(tileSize)) {

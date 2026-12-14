@@ -135,7 +135,9 @@ internal fun SmartisanSongRow(
                         activated = editMode && selected,
                     )
                 )
-                .semantics { if (editMode) this.selected = selected }
+                .semantics(mergeDescendants = true) {
+                    if (editMode) this.selected = selected
+                }
                 .clickable(
                     interaction,
                     null,
@@ -305,9 +307,14 @@ internal fun SmartisanPlayingTitle(
     pressed: Boolean = false,
 ) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        // 短标题不会溢出，不挂跑马灯的常驻无限动画，避免滚动时每行都参与动画帧计算。
+        val marqueeEnabled = title.length > 18
+        val textModifier =
+            Modifier.weight(1f, fill = false)
+                .then(if (marqueeEnabled) Modifier.basicMarquee(iterations = Int.MAX_VALUE) else Modifier)
         BasicText(
             title,
-            Modifier.weight(1f, fill = false).basicMarquee(iterations = Int.MAX_VALUE),
+            textModifier,
             style =
                 TextStyle(
                     textDirection = textDirection,
@@ -320,7 +327,7 @@ internal fun SmartisanPlayingTitle(
                     platformStyle = PlatformTextStyle(includeFontPadding = includeFontPadding),
                 ),
             maxLines = 1,
-            overflow = TextOverflow.Clip,
+            overflow = if (marqueeEnabled) TextOverflow.Clip else TextOverflow.Ellipsis,
         )
         if (playing)
             Image(

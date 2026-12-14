@@ -146,25 +146,19 @@ internal fun SettingsPage(
                             dataSourceScope.launch { dataSourceStore.setBaseUrl(url) }
                         },
                         onLogin = { username, password ->
-                            withContext(Dispatchers.IO) {
+                            val result = withContext(Dispatchers.IO) {
                                 runCatching {
-                                    SmartisanApi(dataSourceSettings.baseUrl).login(username, password)
+                                    SmartisanApi(dataSourceSettings.effectiveBaseUrl).login(username, password)
                                 }
                             }
+                            Log.d("LoginDialog", "login result success=${result.isSuccess} msg=${result.exceptionOrNull()?.message}")
+                            result
                         },
                         onSessionChange = { username, token ->
                             dataSourceScope.launch { dataSourceStore.setSession(username, token) }
                         },
                         onLogout = {
                             dataSourceScope.launch { dataSourceStore.clearSession() }
-                        },
-                        onTransfer = { item ->
-                            withContext(Dispatchers.IO) {
-                                runCatching {
-                                    SmartisanApi(dataSourceSettings.baseUrl, dataSourceSettings.token)
-                                        .transfer(item)
-                                }
-                            }
                         },
                         modifier = Modifier.fillMaxSize(),
                     )

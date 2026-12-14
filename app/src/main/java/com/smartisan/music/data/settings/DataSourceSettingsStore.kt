@@ -21,11 +21,13 @@ enum class DataSourceMode {
 }
 
 data class DataSourceSettings(
-    val mode: DataSourceMode = DataSourceMode.Local,
+    val mode: DataSourceMode = DataSourceMode.Online,
     val baseUrl: String = "",
     val username: String = "",
     val token: String = "",
 ) {
+    /** 联调默认后端：真机通过局域网 IP 访问宿主机后端（模拟器可改用 10.0.2.2） */
+    val effectiveBaseUrl: String get() = baseUrl.ifBlank { "http://192.168.0.101:8081" }
     val isOnline: Boolean get() = mode == DataSourceMode.Online
     val hasToken: Boolean get() = token.isNotBlank()
 }
@@ -40,7 +42,7 @@ class DataSourceSettingsStore(
                 mode =
                     preferences[ModeKey]?.let { value ->
                         runCatching { DataSourceMode.valueOf(value) }.getOrNull()
-                    } ?: DataSourceMode.Local,
+                    } ?: DataSourceMode.Online,
                 baseUrl = preferences[BaseUrlKey].orEmpty(),
                 username = preferences[UsernameKey].orEmpty(),
                 token = preferences[TokenKey].orEmpty(),

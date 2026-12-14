@@ -33,6 +33,7 @@ import com.smartisan.music.data.library.LibraryExclusions
 import com.smartisan.music.data.library.LibraryExclusionsStore
 import com.smartisan.music.data.playback.PlaybackStatsRepository
 import com.smartisan.music.data.remote.SmartisanApi
+import com.smartisan.music.data.remote.toLibraryMediaItem
 import com.smartisan.music.data.settings.DataSourceSettingsStore
 import com.smartisan.music.data.settings.PlaybackSettingsStore
 import kotlinx.coroutines.CompletableDeferred
@@ -417,7 +418,7 @@ class PlaybackService : MediaLibraryService() {
         queueKeys: List<PlaybackQueueSnapshotItem>,
     ): List<MediaItem> {
         val settings = dataSourceSettingsStore.settings.first()
-        if (!settings.isOnline || settings.baseUrl.isBlank()) {
+        if (!settings.isOnline) {
             return emptyList()
         }
         val songIds =
@@ -428,20 +429,11 @@ class PlaybackService : MediaLibraryService() {
         if (songIds.isEmpty()) {
             return emptyList()
         }
-        val api = SmartisanApi(settings.baseUrl, settings.token)
+        val api = SmartisanApi(settings.effectiveBaseUrl, settings.token)
         return songIds.mapNotNull { songId ->
             val song = runCatching { api.song(songId) }.getOrNull() ?: return@mapNotNull null
-            val url = song.audioUrl?.takeIf(String::isNotBlank) ?: return@mapNotNull null
-            MediaItem.Builder()
-                .setUri(url)
-                .setMediaId("song:${song.id}")
-                .setMediaMetadata(
-                    androidx.media3.common.MediaMetadata.Builder()
-                        .setTitle(song.title)
-                        .setArtist(song.artist)
-                        .build()
-                )
-                .build()
+            if (song.audioUrl.isNullOrBlank()) return@mapNotNull null
+            song.toLibraryMediaItem()
         }
     }
 
@@ -478,12 +470,12 @@ class PlaybackService : MediaLibraryService() {
         durationMs: Long,
     ) {
         val settings = dataSourceSettingsStore.settings.first()
-        if (!settings.isOnline || settings.baseUrl.isBlank() || !settings.hasToken) {
+        if (!settings.isOnline || !settings.hasToken) {
             return
         }
         val completed = durationMs > 0L && positionMs >= durationMs - OnlineProgressCompletedGuardMs
         runCatching {
-            SmartisanApi(settings.baseUrl, settings.token)
+            SmartisanApi(settings.effectiveBaseUrl, settings.token)
                 .reportProgress(songKey, songId, positionMs, durationMs, completed)
         }
     }

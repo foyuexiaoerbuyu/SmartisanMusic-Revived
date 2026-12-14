@@ -232,4 +232,6 @@
     <string name="data_source_confirm">确定</string>
     <string name="data_source_cancel">取消</string>
     <string name="data_source_connection_failed">连接失败</string>
+    <string name="data_source_login_failed">登录失败</string>
+    <string name="data_source_error_ok">确定</string>
 </resources>

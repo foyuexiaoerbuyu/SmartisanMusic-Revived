@@ -2,12 +2,17 @@ package com.smartisan.music.ui.library
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.media3.common.MediaItem
+import com.smartisan.music.data.remote.SmartisanApi
+import com.smartisan.music.data.remote.toLibraryMediaItem
+import com.smartisan.music.data.settings.DataSourceSettings
+import com.smartisan.music.data.settings.DataSourceSettingsStore
 import com.smartisan.music.playback.LocalPlaybackBrowser
 import com.smartisan.music.playback.LocalPlaybackLibraryChildrenVersion
 import com.smartisan.music.playback.await
@@ -19,10 +24,33 @@ internal fun rememberLibraryMediaState(libraryRefreshVersion: Int = 0): LibraryM
     val browser = LocalPlaybackBrowser.current
     val libraryChildrenVersion = LocalPlaybackLibraryChildrenVersion.current
     val hasPermission = hasAudioPermission(context)
-    var state by remember(browser) { mutableStateOf(LibraryMediaState()) }
+    val dataSourceStore = remember(context) { DataSourceSettingsStore(context.applicationContext) }
+    val dataSourceSettings by dataSourceStore.settings.collectAsState(initial = DataSourceSettings())
+    var state by remember(browser, dataSourceSettings.mode) { mutableStateOf(LibraryMediaState()) }
 
-    // 主壳建立后立即预热完整资料库，避免首次进入专辑等页面时先绘制空数据帧。
-    LaunchedEffect(browser, hasPermission, libraryRefreshVersion, libraryChildrenVersion) {
+    LaunchedEffect(
+        browser,
+        hasPermission,
+        libraryRefreshVersion,
+        libraryChildrenVersion,
+        dataSourceSettings.mode,
+        dataSourceSettings.effectiveBaseUrl,
+        dataSourceSettings.token,
+    ) {
+        // 线上模式：曲目直接来自后台曲库，映射成与本地一致的 MediaItem 进入主曲库。
+        if (dataSourceSettings.isOnline) {
+            runCatching {
+                SmartisanApi(dataSourceSettings.effectiveBaseUrl, dataSourceSettings.token)
+                    .songs(pageSize = 200)
+            }.onSuccess { songs ->
+                state = LibraryMediaState(items = songs.map { it.toLibraryMediaItem() }, loaded = true)
+            }.onFailure {
+                state = LibraryMediaState(loaded = true)
+            }
+            return@LaunchedEffect
+        }
+
+        // 本地模式：读取设备 MediaStore。
         val playbackBrowser =
             browser
                 ?: run {

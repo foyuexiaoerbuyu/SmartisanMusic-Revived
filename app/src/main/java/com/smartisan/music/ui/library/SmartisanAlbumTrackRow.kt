@@ -14,6 +14,7 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.dimensionResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -56,7 +57,8 @@ internal fun SmartisanAlbumTrackRow(
             .smartisanPainterBackground(
                 rememberSmartisanDrawablePainter(R.drawable.listview_selector, pressed = pressed)
             )
-            .clickable(interaction, null, role = Role.Button, onClick = smartisanClick(onClick)),
+            .clickable(interaction, null, role = Role.Button, onClick = smartisanClick(onClick))
+            .semantics(mergeDescendants = true) { },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BasicText(

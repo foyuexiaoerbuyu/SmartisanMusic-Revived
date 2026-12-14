@@ -66,4 +66,10 @@ internal class AlbumCollectionEntrance(enabled: Boolean) {
 internal fun Modifier.albumCollectionEntrance(
     state: AlbumCollectionEntrance,
     id: String,
-): Modifier = graphicsLayer { alpha = state.alpha(id) }
+): Modifier =
+    if (state.phase == AlbumEntrancePhase.Complete) {
+        // 入场动画结束后 alpha 恒为 1，摘掉图层，避免滚动时每行每帧再走图层回调。
+        this
+    } else {
+        graphicsLayer { alpha = state.alpha(id) }
+    }

@@ -336,6 +336,7 @@ internal class LocalAudioLibrary(
     ): AudioCursorRow? {
         val id = getLong(getColumnIndexOrThrow(MediaStore.Audio.Media._ID))
         val storageLocation = audioStorageLocation(externalVolumeRoots)
+        if (isRecordingDirectoryPath(storageLocation.relativePath)) return null
         val displayName =
             getString(getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME))
                 ?.trim()
@@ -910,6 +911,7 @@ internal class LocalAudioLibrary(
 
                 while (cursor.moveToNext()) {
                     val storageLocation = cursor.audioStorageLocation(externalVolumeRoots)
+                    if (isRecordingDirectoryPath(storageLocation.relativePath)) continue
                     val displayName = cursor.getString(displayNameColumn)
                     stableAudioLibraryKey(
                             storageLocation.volumeName,
@@ -1241,8 +1243,24 @@ private fun normalizeLibraryRelativePath(relativePath: String?): String {
 
 internal fun shouldSkipMediaScannerPath(relativePath: String): Boolean {
     return relativePath.replace('\\', '/').split('/').filter(String::isNotEmpty).any { segment ->
-        segment.startsWith('.')
+        segment.startsWith('.') || isRecordingDirectorySegment(segment)
     }
+}
+
+/**
+ * 判断路径段是否属于录音类目录（系统录音机、通话/会议/采访录音、语音信箱等）。
+ * 这类音频不进本地曲库，扫描时统一排除。
+ */
+internal fun isRecordingDirectorySegment(segment: String): Boolean {
+    val seg = segment.trim().lowercase()
+    return seg.contains("record") ||
+        seg.contains("录音") ||
+        seg.contains("voicemail")
+}
+
+internal fun isRecordingDirectoryPath(relativePath: String): Boolean {
+    return relativePath.replace('\\', '/').split('/').filter(String::isNotEmpty)
+        .any(::isRecordingDirectorySegment)
 }
 
 private const val StableKeyVolumeFallback = "unknown-volume"

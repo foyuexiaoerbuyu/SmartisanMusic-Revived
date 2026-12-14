@@ -10,6 +10,8 @@ import android.util.Size
 import androidx.media3.common.MediaItem
 import com.smartisan.music.platform.media.audioMediaItemUri
 import com.smartisan.music.platform.media.loadMediaThumbnailCompat
+import java.net.HttpURLConnection
+import java.net.URL
 
 internal data class ArtworkRequestKey(
     val mediaId: String?,
@@ -76,13 +78,23 @@ internal fun loadArtworkUriBitmap(
 ): Bitmap? {
     uri ?: return null
     if (uri.scheme == "http" || uri.scheme == "https") {
-        return null
+        return loadHttpArtworkBitmap(uri, size)
     }
     return context.contentResolver.loadMediaThumbnailCompat(uri, size)?.scaledToFit(size)
         ?: runCatching {
-        decodeStreamSampled(context, uri, size)?.scaledToFit(size)
-    }.getOrNull()
+            decodeStreamSampled(context, uri, size)?.scaledToFit(size)
+        }.getOrNull()
 }
+
+private fun loadHttpArtworkBitmap(uri: Uri, size: Size): Bitmap? = runCatching {
+    val connection = (URL(uri.toString()).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 6000
+        readTimeout = 8000
+        instanceFollowRedirects = true
+    }
+    val bytes = connection.inputStream.use { it.readBytes() }
+    decodeByteArraySampled(bytes, size)?.scaledToFit(size)
+}.getOrNull()
 
 internal fun decodeArtworkData(
     artworkData: ByteArray?,
