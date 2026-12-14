@@ -24,3 +24,7 @@ Thumbs.db
 # Build & runtime logs
 /*.log
 /logs/
+
+# Signing credentials (do not commit)
+/keystore/
+/keystore.properties
